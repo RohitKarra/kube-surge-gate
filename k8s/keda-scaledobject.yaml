@@ -1,0 +1,45 @@
+# Predictive scaler: KEDA ScaledObject on queue depth + request rate.
+# This is the kube-surge-gate approach. Queue depth rises the instant
+# demand exceeds capacity — seconds before CPU saturates — and KEDA polls
+# every 5 s, so scaling decisions are made on a leading signal instead of
+# a lagging one. The two triggers below mirror the simulation in
+# scripts/benchmark_report.py:
+#   * queue depth > 250 pending jobs  -> scale out
+#   * request rate > 400 req/s per replica -> scale out
+# KEDA creates and manages the underlying HPA; apply this INSTEAD of
+# hpa-cpu.yaml on the same Deployment.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: surge-service-predictive
+  namespace: surge-gate
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: surge-service
+  pollingInterval: 5
+  cooldownPeriod: 300
+  idleReplicaCount: 3
+  minReplicaCount: 3
+  maxReplicaCount: 64
+  advanced:
+    restoreToOriginalReplicaCount: true
+  triggers:
+    # Leading signal 1: pending checkout jobs in RabbitMQ.
+    # surge_queue_depth is exposed by surge-service /metrics and scraped
+    # by Prometheus; the Prometheus Adapter (see
+    # prometheus-adapter-config.yaml) presents it as a custom metric.
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-operated.monitoring.svc:9090
+        metricName: surge_queue_depth
+        query: max(surge_queue_depth{namespace="surge-gate"})
+        threshold: "250"
+    # Leading signal 2: request rate per second.
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-operated.monitoring.svc:9090
+        metricName: surge_http_requests_per_second
+        query: sum(rate(surge_http_requests_total{namespace="surge-gate"}[1m]))
+        threshold: "400"

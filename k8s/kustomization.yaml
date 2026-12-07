@@ -1,0 +1,22 @@
+# kustomize build for the surge-gate workload.
+#   kubectl apply -k k8s/
+# Note: hpa-cpu.yaml and keda-scaledobject.yaml are mutually exclusive
+# scaling strategies for the same Deployment. The kustomization applies
+# the KEDA predictive scaler by default; to benchmark the reactive CPU
+# baseline instead, comment out keda-scaledobject.yaml and uncomment
+# hpa-cpu.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: surge-gate
+resources:
+  - base/namespace.yaml
+  - base/deployment.yaml
+  - redis/deployment.yaml
+  - rabbitmq/deployment.yaml
+  - keda-scaledobject.yaml
+  # - hpa-cpu.yaml
+  - prometheus-adapter-config.yaml
+  - observability/prometheus-rules.yaml
+  - observability/grafana-dashboard.yaml
+commonLabels:
+  app.kubernetes.io/part-of: kube-surge-gate

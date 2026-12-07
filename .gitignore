@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node / CDK
+node_modules/
+dist/
+cdk.out/
+cdk.context.json
+
+# JMeter / load-test output
+jmeter/results/
+*.jtl
+*.log
+
+# Local env / secrets — never commit credentials
+.env
+*.pem
+*.key
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Generated benchmark data (the .md/.html reports in docs/ are committed)
+docs/benchmark.json

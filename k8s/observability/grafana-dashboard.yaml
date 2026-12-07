@@ -1,0 +1,47 @@
+# Grafana dashboard for the surge gate, shipped as a ConfigMap so the
+# Grafana sidecar (kube-prometheus-stack) picks it up automatically.
+# Panels: queue depth, request rate, replica count, p95 latency, error rate.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: surge-gate-dashboard
+  namespace: surge-gate
+  labels:
+    grafana_dashboard: "1"
+data:
+  surge-gate.json: |
+    {
+      "title": "kube-surge-gate",
+      "uid": "surge-gate",
+      "tags": ["kube-surge-gate", "sre"],
+      "timezone": "browser",
+      "panels": [
+        {
+          "id": 1, "title": "Queue depth (predictive signal)",
+          "type": "timeseries", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+          "targets": [{"expr": "max(surge_queue_depth{namespace=\"surge-gate\"})", "legendFormat": "queue depth"}]
+        },
+        {
+          "id": 2, "title": "Request rate (req/s)",
+          "type": "timeseries", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+          "targets": [{"expr": "sum(rate(surge_http_requests_total{namespace=\"surge-gate\"}[1m]))", "legendFormat": "req/s"}]
+        },
+        {
+          "id": 3, "title": "Replicas",
+          "type": "timeseries", "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+          "targets": [{"expr": "count(up{job=\"surge-service\"})", "legendFormat": "pods"}]
+        },
+        {
+          "id": 4, "title": "p95 checkout latency",
+          "type": "timeseries", "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+          "targets": [{"expr": "histogram_quantile(0.95, sum(rate(surge_checkout_duration_seconds_bucket{namespace=\"surge-gate\"}[2m])) by (le))", "legendFormat": "p95 s"}]
+        },
+        {
+          "id": 5, "title": "5xx error rate",
+          "type": "stat", "gridPos": {"x": 0, "y": 16, "w": 24, "h": 8},
+          "targets": [{"expr": "sum(rate(surge_http_requests_total{namespace=\"surge-gate\",status=~\"5..\"}[2m])) / sum(rate(surge_http_requests_total{namespace=\"surge-gate\"}[2m]))", "legendFormat": "5xx rate"}]
+        }
+      ],
+      "schemaVersion": 39,
+      "version": 1
+    }

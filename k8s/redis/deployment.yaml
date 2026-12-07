@@ -1,0 +1,56 @@
+# Redis (cache) backing the surge-service. Single replica on purpose:
+# this is the demo topology; production would use a managed cache or a
+# Redis cluster with persistence. No password in this demo config —
+# set one via a Secret before exposing the service outside the cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: surge-gate
+  labels:
+    app: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          ports:
+            - containerPort: 6379
+              name: redis
+          args: ["--appendonly", "yes"]
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: surge-gate
+  labels:
+    app: redis
+spec:
+  selector:
+    app: redis
+  ports:
+    - port: 6379
+      targetPort: redis
+  type: ClusterIP

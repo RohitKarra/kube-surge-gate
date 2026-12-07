@@ -1,0 +1,56 @@
+stages:
+  - test
+  - build
+  - loadtest
+  - report
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+python-tests:
+  stage: test
+  image: python:3.12-slim
+  before_script:
+    - pip install -r requirements-dev.txt -r app/requirements.txt
+  script:
+    - pytest -v
+    - python -m compileall app scripts cdk-python
+
+docker-build:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  script:
+    - docker build -t kube-surge-gate/surge-service:$CI_COMMIT_SHORT_SHA ./app
+    - docker build -t kube-surge-gate/jmeter:$CI_COMMIT_SHORT_SHA ./jmeter
+
+# Blocking release quality gate: the pipeline fails if the surge test
+# breaches the error-rate / p95 / timeout thresholds.
+surge-loadtest:
+  stage: loadtest
+  image: docker:27
+  services:
+    - docker:27-dind
+  script:
+    - docker compose up -d --build app redis rabbitmq
+    - docker compose --profile loadtest run --rm jmeter
+  after_script:
+    - docker compose down -v || true
+  artifacts:
+    paths:
+      - jmeter/results/
+    when: always
+
+benchmark-report:
+  stage: report
+  image: python:3.12-slim
+  script:
+    - python scripts/benchmark_report.py --simulate
+      --markdown docs/benchmark.md --html docs/benchmark.html
+      --json docs/benchmark.json
+  artifacts:
+    paths:
+      - docs/benchmark.md
+      - docs/benchmark.html
+      - docs/benchmark.json

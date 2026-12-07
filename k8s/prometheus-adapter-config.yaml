@@ -1,0 +1,46 @@
+# Prometheus Adapter rules: expose surge-service metrics as Kubernetes
+# custom metrics so KEDA (and the HPA) can scale on them.
+# Install with the prometheus-adapter Helm chart and point it at this
+# ConfigMap (values: rules.configMap / rules.default).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-adapter-config
+  namespace: monitoring
+data:
+  config.yaml: |
+    rules:
+      - seriesQuery: 'surge_queue_depth{namespace!="",pod!=""}'
+        resources:
+          overrides:
+            namespace: {resource: namespace}
+            pod: {resource: pod}
+        name:
+          matches: "surge_queue_depth"
+          as: "surge_queue_depth"
+        metricsQuery: 'max(<<.Series>>{<<.LabelMatchers>>})'
+      - seriesQuery: 'surge_http_requests_total{namespace!="",pod!=""}'
+        resources:
+          overrides:
+            namespace: {resource: namespace}
+            pod: {resource: pod}
+        name:
+          matches: "surge_http_requests_total"
+          as: "surge_http_requests_per_second"
+        metricsQuery: 'sum(rate(<<.Series>>{<<.LabelMatchers>>}[1m]))'
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: surge-service
+  namespace: surge-gate
+  labels:
+    app: surge-service
+spec:
+  selector:
+    matchLabels:
+      app: surge-service
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

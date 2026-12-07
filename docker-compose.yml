@@ -1,0 +1,95 @@
+# Local reproduction of the surge-gate stack: app + Redis + RabbitMQ,
+# plus optional Prometheus/Grafana observability (profile: observability).
+#   docker compose up --build            # app on http://localhost:8000
+#   docker compose --profile observability up --build
+#   docker compose --profile loadtest run --rm jmeter   # surge test + gate
+services:
+  app:
+    build: ./app
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      QUEUE_NAME: checkout-jobs
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672" # management UI: http://localhost:15672 (guest/guest)
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  prometheus:
+    profiles: ["observability"]
+    image: prom/prometheus:v2.53.0
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./k8s/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+
+  grafana:
+    profiles: ["observability"]
+    image: grafana/grafana:11.1.0
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    depends_on:
+      - prometheus
+
+  # One-shot surge test: runs the JMeter plan against the app service,
+  # then enforces the quality gate. Depends on the app being healthy.
+  jmeter:
+    profiles: ["loadtest"]
+    build:
+      context: ./jmeter
+      dockerfile: Dockerfile
+    environment:
+      TARGET_HOST: app
+      TARGET_PORT: "8000"
+      USERS: "1000"
+      RAMP_SECONDS: "300"
+      DURATION_SECONDS: "600"
+    volumes:
+      - ./jmeter/results:/results
+      - ./scripts:/scripts:ro
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  redis-data:
+  rabbitmq-data:

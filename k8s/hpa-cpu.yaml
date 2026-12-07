@@ -1,0 +1,39 @@
+# Baseline: reactive CPU-based HPA.
+# This is the "before" in the benchmark — it reacts to CPU saturation,
+# which lags the traffic spike by 60-75 s (metrics delay + HPA sync).
+# Keep this file as the comparison baseline; the predictive scaler in
+# keda-scaledobject.yaml is the kube-surge-gate approach. Do NOT apply
+# both to the same Deployment — KEDA manages the replica count when its
+# ScaledObject targets the Deployment.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: surge-service-cpu
+  namespace: surge-gate
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: surge-service
+  minReplicas: 3
+  maxReplicas: 64
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 50
+          periodSeconds: 60

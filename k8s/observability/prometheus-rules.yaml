@@ -1,0 +1,46 @@
+# Prometheus alerting rules for the surge gate.
+# Apply with: kubectl apply -f k8s/observability/prometheus-rules.yaml
+# (requires the Prometheus Operator / kube-prometheus-stack).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: surge-gate-alerts
+  namespace: surge-gate
+  labels:
+    app: surge-service
+spec:
+  groups:
+    - name: surge-gate
+      interval: 15s
+      rules:
+        - alert: SurgeGateQueueDepthCritical
+          expr: max(surge_queue_depth{namespace="surge-gate"}) > 500
+          for: 1m
+          labels:
+            severity: page
+          annotations:
+            summary: "Checkout queue depth above 500 ({{ $value }} jobs)"
+            description: >-
+              Predictive scaling should already be engaged. If this fires,
+              replicas are not keeping up with demand — check KEDA and pod
+              startup latency.
+        - alert: SurgeGateHighErrorRate
+          expr: |
+            sum(rate(surge_http_requests_total{namespace="surge-gate",status=~"5.."}[2m]))
+            / sum(rate(surge_http_requests_total{namespace="surge-gate"}[2m])) > 0.01
+          for: 2m
+          labels:
+            severity: page
+          annotations:
+            summary: "5xx rate above 1% for 2 minutes"
+            description: "The surge gate is failing — cascading timeouts likely."
+        - alert: SurgeGateP95LatencyHigh
+          expr: |
+            histogram_quantile(0.95,
+              sum(rate(surge_checkout_duration_seconds_bucket{namespace="surge-gate"}[2m])) by (le)
+            ) > 0.5
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "p95 checkout latency above 500 ms"
