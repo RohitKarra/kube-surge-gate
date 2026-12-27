@@ -2,7 +2,7 @@
 # Build:  docker build -t kube-surge-gate/jmeter jmeter/
 # Run:    docker run --rm -v $(pwd)/results:/results \
 #           kube-surge-gate/jmeter -JTARGET_HOST=surge-service -JUSERS=1000
-FROM eclipse-temurin:17-jre-jammy
+FROM eclipse-temurin:25-jre-jammy
 
 ENV JMETER_VERSION=5.6.3 \
     JMETER_HOME=/opt/apache-jmeter-5.6.3 \
