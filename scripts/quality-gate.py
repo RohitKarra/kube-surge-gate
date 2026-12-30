@@ -4,11 +4,12 @@
 Parses Apache JMeter result files (JTL CSV or JTL XML) and fails the build
 when the release violates its SLO thresholds:
 
-  * error rate        <= --max-error-rate   (default 1.0 %)
-  * p95 latency       <= --max-p95-ms      (default 500 ms)
-  * p99 latency       <= --max-p99-ms      (default 1500 ms)
-  * min throughput    >= --min-throughput  (default 0 req/s, i.e. unchecked)
-  * 504/timeout count <= --max-timeouts    (default 0)
+- error rate        <= --max-error-rate   (default 1.0 %)
+- p95 latency       <= --max-p95-ms      (default 500 ms)
+- p99 latency       <= --max-p99-ms      (default 1500 ms)
+- HTTP 5xx rate     <= --max-5xx-rate    (optional, unchecked when omitted)
+- min throughput    >= --min-throughput  (default 0 req/s, i.e. unchecked)
+- 504/timeout count <= --max-timeouts    (default 0)
 
 Usage (CI):
     python scripts/quality-gate.py --results jmeter/results/results.jtl \\
@@ -44,6 +45,14 @@ class Sample:
     label: str = ""
 
 
+def _empty_5xx_summary() -> dict:
+    return {
+        "total": 0,
+        "rate_pct": 0.0,
+        "breakdown": {"502": 0, "503": 0, "504": 0},
+    }
+
+
 @dataclass
 class GateResult:
     total: int = 0
@@ -58,6 +67,7 @@ class GateResult:
     max_ms: float = 0.0
     throughput_rps: float = 0.0
     duration_s: float = 0.0
+    http_5xx: dict = field(default_factory=_empty_5xx_summary)
     breaches: list[str] = field(default_factory=list)
 
     @property
@@ -78,6 +88,7 @@ class GateResult:
             "max_ms": round(self.max_ms, 1),
             "throughput_rps": round(self.throughput_rps, 2),
             "duration_s": round(self.duration_s, 1),
+            "http_5xx": self.http_5xx,
             "breaches": self.breaches,
             "passed": self.passed,
         }
@@ -89,6 +100,40 @@ def percentile(sorted_values: list[float], pct: float) -> float:
         return 0.0
     rank = math.ceil(pct / 100.0 * len(sorted_values))
     return sorted_values[max(0, min(rank - 1, len(sorted_values) - 1))]
+
+
+def summarize_5xx(samples: list[Sample], total_requests: int) -> dict:
+    breakdown = {"502": 0, "503": 0, "504": 0}
+    total_5xx = 0
+    for sample in samples:
+        code = sample.response_code.strip()
+        if code in breakdown:
+            breakdown[code] += 1
+        if code.isdigit() and 500 <= int(code) <= 599:
+            total_5xx += 1
+    rate_pct = (100.0 * total_5xx / total_requests) if total_requests else 0.0
+    return {
+        "total": total_5xx,
+        "rate_pct": round(rate_pct, 4),
+        "breakdown": breakdown,
+    }
+
+
+def _normalize_5xx_summary(raw_5xx: object) -> dict:
+    if not isinstance(raw_5xx, dict):
+        return _empty_5xx_summary()
+    raw_breakdown = raw_5xx.get("breakdown")
+    if not isinstance(raw_breakdown, dict):
+        raw_breakdown = {}
+    return {
+        "total": int(raw_5xx.get("total", 0) or 0),
+        "rate_pct": float(raw_5xx.get("rate_pct", 0.0) or 0.0),
+        "breakdown": {
+            "502": int(raw_breakdown.get("502", 0) or 0),
+            "503": int(raw_breakdown.get("503", 0) or 0),
+            "504": int(raw_breakdown.get("504", 0) or 0),
+        },
+    }
 
 
 def parse_jtl_csv(path: Path) -> list[Sample]:
@@ -161,6 +206,7 @@ def evaluate(
     max_p99_ms: float,
     min_throughput: float,
     max_timeouts: int,
+    max_5xx_rate: float | None = None,
     duration_s: float | None = None,
 ) -> GateResult:
     result = GateResult(total=len(samples))
@@ -176,6 +222,7 @@ def evaluate(
     result.mean_ms = sum(latencies) / len(latencies) if latencies else 0.0
     result.min_ms = latencies[0] if latencies else 0.0
     result.max_ms = latencies[-1] if latencies else 0.0
+    result.http_5xx = summarize_5xx(samples, result.total)
     if duration_s is None:
         # Throughput from the latency distribution is meaningless; estimate
         # the wall-clock span from the sample count only when the caller
@@ -195,6 +242,10 @@ def evaluate(
     if result.p99_ms > max_p99_ms:
         result.breaches.append(
             f"p99 latency {result.p99_ms:.0f} ms exceeds max {max_p99_ms:.0f} ms"
+        )
+    if max_5xx_rate is not None and result.http_5xx["rate_pct"] > max_5xx_rate:
+        result.breaches.append(
+            f"HTTP 5xx rate {result.http_5xx['rate_pct']:.2f}% exceeds max {max_5xx_rate:.2f}%"
         )
     if min_throughput > 0 and result.throughput_rps < min_throughput:
         result.breaches.append(
@@ -220,6 +271,7 @@ def load_summary_json(path: Path) -> GateResult:
         mean_ms=float(data.get("mean_ms", 0.0)),
         throughput_rps=float(data.get("throughput_rps", 0.0)),
         duration_s=float(data.get("duration_s", 0.0)),
+        http_5xx=_normalize_5xx_summary(data.get("http_5xx")),
     )
     return result
 
@@ -234,6 +286,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-error-rate", type=float, default=1.0)
     parser.add_argument("--max-p95-ms", type=float, default=500.0)
     parser.add_argument("--max-p99-ms", type=float, default=1500.0)
+    parser.add_argument(
+        "--max-5xx-rate",
+        type=float,
+        default=None,
+        help="Optional maximum allowed HTTP 5xx error rate (percentage)",
+    )
     parser.add_argument("--min-throughput", type=float, default=0.0)
     parser.add_argument("--max-timeouts", type=int, default=0)
     parser.add_argument("--duration-s", type=float, default=None,
@@ -260,6 +318,14 @@ def main(argv: list[str] | None = None) -> int:
                 breaches.append(
                     f"p99 latency {result.p99_ms:.0f} ms exceeds max {args.max_p99_ms:.0f} ms"
                 )
+            if (
+                args.max_5xx_rate is not None
+                and result.http_5xx["rate_pct"] > args.max_5xx_rate
+            ):
+                breaches.append(
+                    f"HTTP 5xx rate {result.http_5xx['rate_pct']:.2f}% exceeds max "
+                    f"{args.max_5xx_rate:.2f}%"
+                )
             if args.min_throughput > 0 and result.throughput_rps < args.min_throughput:
                 breaches.append(
                     f"throughput {result.throughput_rps:.1f} req/s below min "
@@ -279,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_p99_ms=args.max_p99_ms,
                 min_throughput=args.min_throughput,
                 max_timeouts=args.max_timeouts,
+                max_5xx_rate=args.max_5xx_rate,
                 duration_s=args.duration_s,
             )
     except (FileNotFoundError, ValueError, ET.ParseError, json.JSONDecodeError) as exc:
