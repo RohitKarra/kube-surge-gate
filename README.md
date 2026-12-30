@@ -82,7 +82,7 @@ flowchart LR
 | `cdk-typescript/` | Same landing zone in CDK (TypeScript) — kept in parity |
 | `jmeter/` | Distributed JMeter harness (Docker): `surge-test.jmx`, entrypoint, properties |
 | `k8s/` | Deployments, Service, CPU HPA baseline, KEDA ScaledObject, Prometheus Adapter rules, ServiceMonitor, Redis/RabbitMQ, Prometheus rules, Grafana dashboard |
-| `scripts/` | `quality-gate.py` (JMeter results → pass/fail) and `benchmark_report.py` (report generator) |
+| `scripts/` | `quality-gate.py` (pass/fail), `jtl_to_runs.py` (JMeter CSV conversion) and `benchmark_report.py` (reports) |
 | `tests/` | pytest suite for the gate, the report generator and the sample app |
 | `docs/` | Generated benchmark report (`benchmark.md` / `benchmark.html`) |
 | `.github/workflows/ci.yml` | GitHub Actions CI |
@@ -172,14 +172,29 @@ kubectl -n surge-gate get hpa,scaledobject  # watch scaling live
 
 ## Replacing simulated data with measured runs
 
-1. Run the JMeter harness against each scaling strategy (KEDA, then CPU HPA).
-2. Convert each `.jtl` to the runs JSON shape (one object per strategy with
-   per-step `t / users / demand_rps / replicas / p95_ms / error_rate_pct` —
-   see `tests/test_benchmark_report.py::test_measured_input_round_trip`).
-3. `python scripts/benchmark_report.py --input runs.json --markdown docs/benchmark.md --html docs/benchmark.html`
+Save one CSV result file per strategy, with the JMeter columns `timeStamp`
+(epoch milliseconds), `elapsed` (milliseconds), `allThreads`, `success` and
+`responseCode`. Run the following from the repository root with Python 3.10+.
+Both scripts use only the standard library.
 
-The report labels measured data as MEASURED; simulated data is always
-labelled SIMULATED.
+```bash
+python scripts/jtl_to_runs.py \
+  --reactive-cpu cpu.jtl --predictive-queue keda.jtl \
+  --step-seconds 15 --output runs.json
+python scripts/benchmark_report.py --input runs.json \
+  --markdown measured.md --html measured.html
+```
+
+Each run starts at its earliest timestamp. The converter reports nonempty
+windows of 15 seconds by default. Each window records peak active threads,
+sample count divided by the window width in seconds, nearest-rank p95 elapsed
+time and the percentage of failed samples. The final window uses the same
+width. The overall error rate counts individual samples.
+
+The reports label these runs **MEASURED**. JMeter does not record replica
+counts or utilisation, so the JSON uses zero placeholders for those fields.
+The chart shows concurrent users and latency, and the reports omit replica
+costs.
 
 ## Design decisions
 
@@ -198,7 +213,7 @@ labelled SIMULATED.
 
 ## Roadmap
 
-- [ ] Add automated `.jtl` → `runs.json` converter CLI for measured JMeter benchmark runs
+- [x] Add automated `.jtl` → `runs.json` converter CLI for measured JMeter benchmark runs
 - [ ] Add k6 load-testing harness parity alongside JMeter
 - [ ] Add Karpenter node-provisioning latency modeling to the predictive scaling simulator
 - [ ] Publish Helm chart + OCI artifacts for `surge-service` and observability dashboards
