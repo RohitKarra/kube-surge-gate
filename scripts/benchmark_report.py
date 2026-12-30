@@ -277,41 +277,49 @@ def svg_chart(runs: list[RunResult]) -> str:
     width, height = 760, 300
     pad_l, pad_r, pad_t, pad_b = 50, 16, 24, 30
     max_t = max((s.t for r in runs for s in r.steps), default=1)
-    max_rep = max((s.replicas for r in runs for s in r.steps), default=1)
-    max_users = max((s.users for r in runs for s in r.steps), default=1)
+    max_rep = max((s.replicas for r in runs for s in r.steps), default=0)
+    max_users = max((s.users for r in runs for s in r.steps), default=0) or 1
     max_p95 = max((s.p95_ms for r in runs for s in r.steps), default=1.0)
     max_p95 = max(max_p95, 1000.0)
 
     def x(t: int) -> float:
-        return pad_l + (width - pad_l - pad_r) * t / max_t
+        return pad_l + (width - pad_l - pad_r) * t / (max_t or 1)
 
-    def y_rep(v: float) -> float:
-        return pad_t + (height // 2 - pad_t - 8) * (1 - v / max_rep)
+    def y_top(v: float) -> float:
+        return pad_t + (height // 2 - pad_t - 8) * (1 - v / (max_rep or max_users))
 
     def y_p95(v: float) -> float:
         half = height // 2
         return half + 8 + (height - half - pad_b - 8) * (1 - min(v, max_p95) / max_p95)
 
     colors = {"reactive-cpu": "#d62728", "predictive-queue": "#1f77b4"}
+    top = "Replicas" if max_rep else "Concurrent users"
     parts: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         'font-family="sans-serif" font-size="11">',
         '<rect x="0" y="0" width="760" height="300" fill="#ffffff"/>',
-        '<text x="10" y="16" font-weight="bold">Replicas over time (top) and p95 latency ms (bottom)</text>',
+        f'<text x="10" y="16" font-weight="bold">{top} over time (top) and p95 latency ms (bottom)</text>',
     ]
     # Demand curve (users, scaled to replica axis) on the top panel.
-    demand_pts = " ".join(
-        f"{x(s.t):.1f},{y_rep(s.users / max_users * max_rep):.1f}"
-        for s in runs[0].steps
-    ) if runs else ""
-    parts.append(f'<polyline points="{demand_pts}" fill="none" stroke="#999999" stroke-dasharray="4 3" stroke-width="1.5"/>')
+    if max_rep:
+        demand_pts = " ".join(
+            f"{x(s.t):.1f},{y_top(s.users / max_users * max_rep):.1f}"
+            for s in runs[0].steps
+        )
+        parts.append(f'<polyline points="{demand_pts}" fill="none" stroke="#999999" stroke-dasharray="4 3" stroke-width="1.5"/>')
     for run in runs:
-        pts = " ".join(f"{x(s.t):.1f},{y_rep(s.replicas):.1f}" for s in run.steps)
+        pts = " ".join(f"{x(s.t):.1f},{y_top(s.replicas if max_rep else s.users):.1f}" for s in run.steps)
+        if len(run.steps) == 1:
+            s = run.steps[0]
+            for y in (y_top(s.replicas if max_rep else s.users), y_p95(s.p95_ms)):
+                parts.append(f'<circle cx="{x(s.t):.1f}" cy="{y:.1f}" r="3" fill="{colors.get(run.strategy, "#333")}"/>')
+            continue
         parts.append(f'<polyline points="{pts}" fill="none" stroke="{colors.get(run.strategy, "#333")}" stroke-width="2"/>')
         pts2 = " ".join(f"{x(s.t):.1f},{y_p95(s.p95_ms):.1f}" for s in run.steps)
         parts.append(f'<polyline points="{pts2}" fill="none" stroke="{colors.get(run.strategy, "#333")}" stroke-width="2"/>')
     parts.append(f'<text x="{width - pad_r}" y="{height - 8}" text-anchor="end">t (s) 0..{max_t}</text>')
-    parts.append('<text x="10" y="20" fill="#999999">- - demand (users, scaled)</text>')
+    if max_rep:
+        parts.append('<text x="10" y="20" fill="#999999">- - demand (users, scaled)</text>')
     for i, run in enumerate(runs):
         parts.append(
             f'<text x="380" y="{20 + i * 14}" fill="{colors.get(run.strategy, "#333")}">'
@@ -367,12 +375,17 @@ def render_markdown(runs: list[RunResult]) -> str:
              improvement(reactive.max_p95_ms, predictive.max_p95_ms)),
             ("Time to error-free service", f"{reactive.time_to_error_free_s} s", f"{predictive.time_to_error_free_s} s",
              improvement(reactive.time_to_error_free_s, predictive.time_to_error_free_s)),
-            ("Peak replicas", f"{reactive.peak_replicas}", f"{predictive.peak_replicas}", "—"),
-            ("Replica-seconds (cost proxy)", f"{reactive.replica_seconds:,}", f"{predictive.replica_seconds:,}",
-             improvement(reactive.replica_seconds, predictive.replica_seconds)),
         ]
+        if reactive.peak_replicas or predictive.peak_replicas:
+            rows.extend([
+                ("Peak replicas", f"{reactive.peak_replicas}", f"{predictive.peak_replicas}", "—"),
+                ("Replica-seconds (cost proxy)", f"{reactive.replica_seconds:,}", f"{predictive.replica_seconds:,}",
+                 improvement(reactive.replica_seconds, predictive.replica_seconds)),
+            ])
         for name, a, b, imp in rows:
             lines.append(f"| {name} | {a} | {b} | {imp} |")
+    if not simulated:
+        return "\n".join(lines) + "\n"
     lines += [
         "",
         "## Why reactive CPU scaling loses",
@@ -418,7 +431,7 @@ def render_html(runs: list[RunResult], markdown: str) -> str:
     if reactive and predictive:
         def row(name: str, a: str, b: str) -> str:
             return f"<tr><td>{name}</td><td>{a}</td><td>{b}</td></tr>"
-        rows = "\n".join([
+        metrics = [
             row("Total requests", f"{reactive.total_requests:,}", f"{predictive.total_requests:,}"),
             row("Failed requests", f"{reactive.total_errors:,}", f"{predictive.total_errors:,}"),
             row("Error rate", f"{reactive.error_rate_pct:.2f}%", f"{predictive.error_rate_pct:.2f}%"),
@@ -426,13 +439,18 @@ def render_html(runs: list[RunResult], markdown: str) -> str:
             row("Median p95 latency", f"{reactive.p95_ms:,.0f} ms", f"{predictive.p95_ms:,.0f} ms"),
             row("Worst p95 latency", f"{reactive.max_p95_ms:,.0f} ms", f"{predictive.max_p95_ms:,.0f} ms"),
             row("Time to error-free service", f"{reactive.time_to_error_free_s} s", f"{predictive.time_to_error_free_s} s"),
-            row("Peak replicas", str(reactive.peak_replicas), str(predictive.peak_replicas)),
-            row("Replica-seconds", f"{reactive.replica_seconds:,}", f"{predictive.replica_seconds:,}"),
-        ])
+        ]
+        if reactive.peak_replicas or predictive.peak_replicas:
+            metrics.extend([
+                row("Peak replicas", str(reactive.peak_replicas), str(predictive.peak_replicas)),
+                row("Replica-seconds", f"{reactive.replica_seconds:,}", f"{predictive.replica_seconds:,}"),
+            ])
+        rows = "\n".join(metrics)
     simulated = all(r.simulated for r in runs)
     note = ("SIMULATED data — deterministic model, see scripts/benchmark_report.py."
             if simulated else "MEASURED data from supplied runs.json.")
-    return f"""<!DOCTYPE html>
+    top = "Replicas" if any(r.peak_replicas for r in runs) else "Concurrent users"
+    html = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>kube-surge-gate — Benchmark Report</title>
 <style>body{{font-family:sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem}}
@@ -444,16 +462,18 @@ td:first-child,th:first-child{{text-align:left}}.note{{background:#fff8e1;paddin
 <h2>Headline results</h2>
 <table><tr><th>Metric</th><th>Reactive CPU HPA</th><th>Predictive queue-depth HPA (KEDA)</th></tr>
 {rows}</table>
-<h2>Replicas and p95 latency over time</h2>
+<h2>{top} and p95 latency over time</h2>
 {svg_chart(runs)}
-<h2>Why reactive CPU scaling loses</h2>
+"""
+    if simulated:
+        html += """<h2>Why reactive CPU scaling loses</h2>
 <p>CPU is a lagging indicator (60–75 s metric delay), the default HPA
 scale-up policy caps growth at +100% per sync, and new pods take ~45 s to
 become Ready. Queue depth and request rate rise the instant demand exceeds
 capacity, and KEDA polls every 5 s — projecting the ramp slope 60 s ahead
 starts pods before the demand arrives.</p>
-</body></html>
 """
+    return html + "</body></html>\n"
 
 
 def main(argv: list[str] | None = None) -> int:

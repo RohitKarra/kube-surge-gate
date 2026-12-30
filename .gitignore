@@ -12,8 +12,9 @@ dist/
 cdk.out/
 cdk.context.json
 
-# JMeter / load-test output
+# JMeter / k6 / load-test output
 jmeter/results/
+k6/results/
 *.jtl
 *.log
 
