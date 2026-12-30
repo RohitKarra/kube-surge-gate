@@ -6,8 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "benchmark_report.py"
+CONVERTER = SCRIPT.with_name("jtl_to_runs.py")
 
 
 def load_module():
@@ -76,7 +79,7 @@ def test_replica_bounds_respected():
 
 def test_unknown_strategy_rejected():
     mod = load_module()
-    with __import__("pytest").raises(ValueError):
+    with pytest.raises(ValueError):
         mod.simulate("magic-autoscaler")
 
 
@@ -113,3 +116,94 @@ def test_measured_input_round_trip(tmp_path):
     assert loaded[0].total_errors == runs[0].total_errors
     md = mod.render_markdown(loaded)
     assert "SIMULATED" in md  # simulated flag survives the round trip
+
+
+HEADER = "timeStamp,elapsed,label,responseCode,success,grpThreads,allThreads\n"
+
+
+def convert(tmp_path, reactive, predictive, *args):
+    for name, data in (("cpu", reactive), ("queue", predictive)):
+        (tmp_path / f"{name}.jtl").write_text(data, encoding="utf-8-sig")
+    return subprocess.run(
+        [sys.executable, "-S", str(CONVERTER), "--reactive-cpu", "cpu.jtl",
+         "--predictive-queue", "queue.jtl", "--output", "runs.json", *args],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+
+
+def test_jtl_to_measured_reports(tmp_path):
+    # Samples can finish out of order. The second bucket starts at 16,250 ms.
+    cpu = HEADER + (
+        '16250,70,"checkout, retry",200,true,1,2\n'
+        "1250,50,checkout,200,true,2,3\n"
+        "16249,600,checkout,504,false,3,5\n"
+    )
+    queue = HEADER + "80000,35,checkout,200,true,1,1\n"
+    proc = convert(tmp_path, cpu, queue)
+    assert proc.returncode == 0, proc.stderr
+    reactive, predictive = load_module().load_runs(tmp_path / "runs.json")
+    assert not reactive.simulated and not predictive.simulated
+    assert [s.t for s in reactive.steps] == [0, 15]
+    first = reactive.steps[0]
+    assert first.users == 5
+    assert first.demand_rps == pytest.approx(2 / 15)
+    assert (first.p95_ms, first.error_rate_pct, first.timeouts) == (600, 50, 1)
+    assert (reactive.total_requests, reactive.total_errors, reactive.timeouts_504) == (3, 1, 1)
+    assert (reactive.p95_ms, reactive.mean_p95_ms, reactive.max_p95_ms) == (335, 335, 600)
+    assert reactive.time_to_error_free_s == 15
+    assert predictive.steps[0].t == 0
+    proc = subprocess.run(
+        [sys.executable, "-S", str(SCRIPT), "--input", "runs.json",
+         "--markdown", "report.md", "--html", "report.html"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    for name in ("report.md", "report.html"):
+        report = (tmp_path / name).read_text(encoding="utf-8")
+        assert "MEASURED" in report and "33.33%" in report and "600 ms" in report
+        assert "Peak replicas" not in report
+        assert "Why reactive CPU scaling loses" not in report
+    assert "<svg" in (tmp_path / "report.html").read_text(encoding="utf-8")
+
+
+def test_jtl_custom_window_and_nearest_rank(tmp_path):
+    rows = HEADER + "".join(f"1000,{i},sample,200,true,1,1\n" for i in range(1, 21))
+    proc = convert(tmp_path, rows, rows, "--step-seconds", "5")
+    assert proc.returncode == 0, proc.stderr
+    mod = load_module()
+    runs = mod.load_runs(tmp_path / "runs.json")
+    step, = runs[0].steps
+    assert (step.t, step.p95_ms, step.demand_rps) == (0, 19, 4)
+    assert mod.svg_chart(runs).count("<circle") == 4
+
+
+def test_jtl_preserves_time_gaps_and_zero_thread_counts(tmp_path):
+    rows = HEADER + "1000,80,read,408,false,0,0\n31000,40,read,200,true,0,0\n"
+    proc = convert(tmp_path, rows, rows)
+    assert proc.returncode == 0, proc.stderr
+    mod = load_module()
+    runs = mod.load_runs(tmp_path / "runs.json")
+    assert [s.t for s in runs[0].steps] == [0, 30]
+    assert runs[0].timeouts_504 == 1
+    assert "Concurrent users" in mod.svg_chart(runs)
+
+
+def test_jtl_never_overwrites_an_input(tmp_path):
+    rows = HEADER + "1000,80,read,200,true,1,1\n"
+    proc = convert(tmp_path, rows, rows, "--output", "cpu.jtl")
+    assert proc.returncode == 2
+    assert (tmp_path / "cpu.jtl").read_text(encoding="utf-8-sig") == rows
+
+
+@pytest.mark.parametrize(("data", "args", "message"), [
+    (HEADER, [], "no samples"),
+    ("timeStamp,elapsed,success\n", [], "allThreads"),
+    (HEADER + "0,bad,checkout,200,true,1,2\n", [], "line 2"),
+    (HEADER + "0,90,checkout,200,true,1,2\n", ["--step-seconds", "0"], "positive"),
+])
+def test_jtl_invalid_input_keeps_existing_output(tmp_path, data, args, message):
+    output = tmp_path / "runs.json"
+    output.write_text("previous", encoding="utf-8")
+    proc = convert(tmp_path, data, data, *args)
+    assert proc.returncode == 2 and message in proc.stderr
+    assert output.read_text(encoding="utf-8") == "previous"
