@@ -81,6 +81,7 @@ flowchart LR
 | `cdk-python/` | AWS CDK (Python) nested stacks: VPC + EKS + observability landing zone |
 | `cdk-typescript/` | Same landing zone in CDK (TypeScript) — kept in parity |
 | `jmeter/` | Distributed JMeter harness (Docker): `surge-test.jmx`, entrypoint, properties |
+| `k6/` | Grafana k6 surge test harness (`surge-test.js`) mirroring JMeter's ramp/hold/decay profile and `quality-gate.py --summary` JSON export |
 | `k8s/` | Deployments, Service, CPU HPA baseline, KEDA ScaledObject, Prometheus Adapter rules, ServiceMonitor, Redis/RabbitMQ, Prometheus rules, Grafana dashboard |
 | `scripts/` | `quality-gate.py` (pass/fail), `jtl_to_runs.py` (JMeter CSV conversion) and `benchmark_report.py` (reports) |
 | `tests/` | pytest suite for the gate, the report generator and the sample app |
@@ -170,6 +171,24 @@ kubectl -n surge-gate get hpa,scaledobject  # watch scaling live
 #   2. docker run --rm kube-surge-gate/jmeter -R worker-1,worker-2 -JUSERS=100000
 ```
 
+### k6 surge test (Docker)
+
+Run the Grafana k6 harness alongside JMeter against `surge-service` `/checkout`
+(300 s ramp, 180 s hold, 120 s decay; blocking thresholds `http_req_failed <= 1%`,
+`p(95) <= 500ms`) and feed its summary directly into `scripts/quality-gate.py`:
+
+```bash
+mkdir -p k6/results
+docker run --rm --network host \
+  -v "$(pwd)/k6:/scripts" \
+  -e TARGET_URL=http://localhost:8000 \
+  grafana/k6 run /scripts/surge-test.js
+
+# Evaluate the exported summary against the blocking release gate
+python scripts/quality-gate.py --summary k6/results/gate-summary.json \
+  --max-error-rate 1.0 --max-p95-ms 500 --max-timeouts 0
+```
+
 ## Replacing simulated data with measured runs
 
 Save one CSV result file per strategy, with the JMeter columns `timeStamp`
@@ -214,7 +233,7 @@ costs.
 ## Roadmap
 
 - [x] Add automated `.jtl` → `runs.json` converter CLI for measured JMeter benchmark runs
-- [ ] Add k6 load-testing harness parity alongside JMeter
+- [x] Add k6 load-testing harness parity alongside JMeter
 - [ ] Add Karpenter node-provisioning latency modeling to the predictive scaling simulator
 - [ ] Publish Helm chart + OCI artifacts for `surge-service` and observability dashboards
 
